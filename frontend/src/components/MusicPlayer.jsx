@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   AlertCircle,
   Disc3,
@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { parseSpotifyTrackUrl, getMoodMeta } from '../config/constants';
 import { getDemoAmbientWavUrl } from '../mocks/ambientAudioGenerator';
+import { getSpotifyIFrameApi } from '../services/spotifyIframeService';
 import MoodArtGraphic from './MoodArtGraphic';
 
 export default function MusicPlayer({
@@ -18,6 +19,13 @@ export default function MusicPlayer({
   onPrevSong,
 }) {
   const [playerTab, setPlayerTab] = useState('spotify');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [controllerReady, setControllerReady] = useState(false);
+
+  const controllerMountRef = useRef(null);
+  const embedControllerRef = useRef(null);
+  const isInitializingRef = useRef(false);
+  const lastTrackIdRef = useRef(null);
 
   useEffect(() => {
     setPlayerTab('spotify');
@@ -43,6 +51,84 @@ export default function MusicPlayer({
     return getDemoAmbientWavUrl(primaryMood);
   }, [song, apiMode, primaryMood]);
 
+  // Central Controller Lifecycle Management
+  useEffect(() => {
+    if (playerTab !== 'spotify' || !spotifyInfo.isValid) {
+      setIsPlaying(false);
+      return;
+    }
+
+    const trackUri = `spotify:track:${spotifyInfo.trackId}`;
+
+    // If controller already exists, smoothly change URI without re-mounting
+    if (embedControllerRef.current) {
+      if (lastTrackIdRef.current !== spotifyInfo.trackId) {
+        lastTrackIdRef.current = spotifyInfo.trackId;
+        try {
+          embedControllerRef.current.loadUri(trackUri);
+        } catch (err) {
+          console.warn('Spotify EmbedController.loadUri error:', err);
+        }
+      }
+      return;
+    }
+
+    // Initialize controller on mount once
+    if (!isInitializingRef.current && controllerMountRef.current) {
+      isInitializingRef.current = true;
+      getSpotifyIFrameApi()
+        .then((IFrameAPI) => {
+          if (!controllerMountRef.current) return;
+          const options = {
+            uri: trackUri,
+            width: '100%',
+            height: 152,
+          };
+          const callback = (EmbedController) => {
+            embedControllerRef.current = EmbedController;
+            lastTrackIdRef.current = spotifyInfo.trackId;
+            setControllerReady(true);
+            isInitializingRef.current = false;
+
+            // Listen to official playback events
+            try {
+              EmbedController.addListener('playback_update', (e) => {
+                if (e && e.data) {
+                  setIsPlaying(!e.data.isPaused);
+                }
+              });
+            } catch (listenerErr) {
+              console.warn('Listener registration warning:', listenerErr);
+            }
+          };
+
+          IFrameAPI.createController(controllerMountRef.current, options, callback);
+        })
+        .catch((err) => {
+          // Gracefully fall back to standard iframe if external API script is unavailable
+          isInitializingRef.current = false;
+          setControllerReady(false);
+        });
+    }
+  }, [playerTab, spotifyInfo.isValid, spotifyInfo.trackId]);
+
+  // Cleanup on component unmount
+  useEffect(() => {
+    return () => {
+      if (
+        embedControllerRef.current &&
+        typeof embedControllerRef.current.destroy === 'function'
+      ) {
+        try {
+          embedControllerRef.current.destroy();
+        } catch {
+          // cleanup safeguard
+        }
+        embedControllerRef.current = null;
+      }
+    };
+  }, []);
+
   if (!song) {
     return (
       <aside className="impact-player-card impact-player-card--empty">
@@ -64,8 +150,8 @@ export default function MusicPlayer({
       {/* Top Studio Header */}
       <div className="impact-player-top">
         <span className="impact-player-studio-badge">
-          <Disc3 size={13} className="spin-slow" />
-          <span>NOW PLAYING STUDIO</span>
+          <Disc3 size={13} className={isPlaying ? 'spin-fast' : 'spin-slow'} />
+          <span>{isPlaying ? 'PLAYING IN STUDIO' : 'NOW PLAYING STUDIO'}</span>
         </span>
         <span
           className="impact-player-mood-tag"
@@ -139,7 +225,7 @@ export default function MusicPlayer({
         </div>
       )}
 
-      {/* Primary Spotify Embed or Invalid Link Fallback */}
+      {/* Primary Spotify Embed (Central Controller) or Invalid Link Fallback */}
       {playerTab === 'spotify' && (
         <div className="impact-player-embed-area">
           {spotifyInfo.isValid ? (
@@ -147,18 +233,31 @@ export default function MusicPlayer({
               className="spotify-embed-wrapper"
               data-testid="spotify-embed-container"
             >
-              <iframe
-                key={spotifyInfo.trackId}
-                title={`Spotify Embed: ${song.title} by ${song.artist}`}
-                src={spotifyInfo.embedUrl}
-                width="100%"
-                height="152"
-                frameBorder="0"
-                allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-                loading="lazy"
-                style={{ display: 'block', borderRadius: '14px' }}
-                data-testid="spotify-embed-iframe"
-              />
+              <div
+                ref={controllerMountRef}
+                data-testid="spotify-controller-mount"
+                style={{
+                  width: '100%',
+                  minHeight: '152px',
+                  borderRadius: '14px',
+                  overflow: 'hidden',
+                }}
+              >
+                {!controllerReady && (
+                  <iframe
+                    key={spotifyInfo.trackId}
+                    title={`Spotify Embed: ${song.title} by ${song.artist}`}
+                    src={spotifyInfo.embedUrl}
+                    width="100%"
+                    height="152"
+                    frameBorder="0"
+                    allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                    loading="lazy"
+                    style={{ display: 'block', borderRadius: '14px' }}
+                    data-testid="spotify-embed-iframe"
+                  />
+                )}
+              </div>
             </div>
           ) : (
             <div
@@ -170,7 +269,7 @@ export default function MusicPlayer({
                 <span>Embedded preview unavailable for this link</span>
               </div>
               <p className="impact-player-fallback-sub">
-                This song uses a external or non-embeddable track reference. Use the external link below or switch to the Demo Ambient Synth tab.
+                This song uses an external or non-embeddable track reference. Use the external link below or switch to the Demo Ambient Synth tab.
               </p>
             </div>
           )}

@@ -23,6 +23,7 @@ export default function CameraPanel({
   const streamRef = useRef(null);
 
   const [cameraActive, setCameraActive] = useState(false);
+  const [isVideoReady, setIsVideoReady] = useState(false);
   const [cameraError, setCameraError] = useState(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [selectedMockScenario, setSelectedMockScenario] =
@@ -34,7 +35,11 @@ export default function CameraPanel({
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setCameraActive(false);
+    setIsVideoReady(false);
   };
 
   useEffect(() => {
@@ -43,9 +48,22 @@ export default function CameraPanel({
     };
   }, []);
 
+  useEffect(() => {
+    if (cameraActive && streamRef.current && videoRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+      }
+      const playPromise = videoRef.current.play();
+      if (playPromise !== undefined) {
+        playPromise.catch(() => {});
+      }
+    }
+  }, [cameraActive]);
+
   const startCamera = async () => {
     setCameraError(null);
     setResult(null);
+    setIsVideoReady(false);
 
     if (
       !navigator.mediaDevices ||
@@ -58,14 +76,29 @@ export default function CameraPanel({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: false,
+        });
+      }
+
       streamRef.current = stream;
       setCameraActive(true);
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        try {
+          await videoRef.current.play();
+        } catch {
+          // Playback will automatically begin when metadata loads
+        }
       }
     } catch (err) {
       setCameraError(
@@ -82,7 +115,7 @@ export default function CameraPanel({
     try {
       const response = await estimateEmotionFromImage(blob, {
         apiMode,
-        scenarioId: selectedMockScenario,
+        mockScenarioId: selectedMockScenario,
       });
       setResult(response);
       if (onEmotionDetected) {
@@ -99,30 +132,41 @@ export default function CameraPanel({
   };
 
   const captureSnapshot = () => {
-    if (!videoRef.current || !canvasRef.current) {
-      handleAnalyzeBlob(new Blob(['simulated-frame'], { type: 'image/jpeg' }));
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+
+    if (!video || !canvas) {
+      setCameraError('Camera preview is not available.');
       return;
     }
 
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+
+    if (!width || !height || video.readyState < 2) {
+      setCameraError(
+        'Camera video stream is still initializing. Please wait a moment and try again.'
+      );
+      return;
+    }
+
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(video, 0, 0, width, height);
 
     canvas.toBlob(
       (blob) => {
-        if (blob) {
+        if (blob && blob.size > 0) {
           handleAnalyzeBlob(blob);
         } else {
-          handleAnalyzeBlob(
-            new Blob(['fallback-frame'], { type: 'image/jpeg' })
+          setCameraError(
+            'Failed to capture a valid camera snapshot. Please try again or upload a photo.'
           );
         }
       },
       'image/jpeg',
-      0.88
+      0.90
     );
   };
 
@@ -209,20 +253,27 @@ export default function CameraPanel({
 
       {/* Webcam Preview Box */}
       <div className="camera-frame">
-        {cameraActive ? (
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            style={{
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-              transform: 'scaleX(-1)',
-            }}
-          />
-        ) : (
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          onLoadedMetadata={() => {
+            setIsVideoReady(true);
+            if (videoRef.current) {
+              videoRef.current.play().catch(() => {});
+            }
+          }}
+          onCanPlay={() => setIsVideoReady(true)}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            transform: 'scaleX(-1)',
+            display: cameraActive ? 'block' : 'none',
+          }}
+        />
+        {!cameraActive && (
           <div className="impact-camera-idle">
             <Camera size={38} style={{ margin: '0 auto 0.75rem', opacity: 0.85 }} />
             <p className="impact-camera-idle-title">
@@ -252,11 +303,17 @@ export default function CameraPanel({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={analyzing}
+              disabled={analyzing || !isVideoReady}
               onClick={captureSnapshot}
             >
               <RefreshCw size={16} />
-              <span>{analyzing ? 'Analyzing Frame...' : 'Capture & Estimate Mood'}</span>
+              <span>
+                {analyzing
+                  ? 'Analyzing Frame...'
+                  : !isVideoReady
+                  ? 'Starting Camera...'
+                  : 'Capture & Estimate Mood'}
+              </span>
             </button>
             <button
               type="button"
@@ -318,10 +375,12 @@ export default function CameraPanel({
                 )}
                 <strong>
                   {detectedMoodMeta
-                    ? `Estimated Mood: ${detectedMoodMeta.label}`
+                    ? (result.status === 'low_confidence'
+                        ? `AI Suggestion: ${detectedMoodMeta.label}`
+                        : `Estimated Mood: ${detectedMoodMeta.label}`)
                     : 'Manual Mood Selection Needed'}
                 </strong>
-                {result.status === 'success' && result.confidence > 0 && (
+                {result.confidence > 0 && (
                   <span className="badge badge-neutral">
                     Confidence: {Math.round(result.confidence * 100)}%
                   </span>

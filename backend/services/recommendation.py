@@ -19,6 +19,22 @@ LIKE_WEIGHT = 2             # Bonus points for previously liked songs
 REPLAY_WEIGHT = 1           # Bonus points for previously replayed songs
 SKIP_PENALTY = -2           # Penalty deducted for skipped songs
 
+# Supported language normalization aliases
+LANGUAGE_ALIASES: Dict[str, str] = {
+    "english": "english",
+    "en": "english",
+    "eng": "english",
+    "malayalam": "malayalam",
+    "mal": "malayalam",
+    "ml": "malayalam",
+    "hindi": "hindi",
+    "hi": "hindi",
+    "hin": "hindi",
+    "tamil": "tamil",
+    "ta": "tamil",
+    "tam": "tamil",
+}
+
 
 def get_feedback_scores(session_id: Optional[str] = None) -> Dict[int, int]:
     """
@@ -77,9 +93,15 @@ def get_recommendations(
     effective_mood = target_mood if mode == "change" else current_mood
     effective_mood = (effective_mood or "").strip().lower()
 
-    target_lang = (language or "").strip().lower()
+    raw_lang = (language or "").strip().lower()
+    target_lang = LANGUAGE_ALIASES.get(raw_lang, raw_lang)
     target_genre = (genre or "").strip().lower()
     target_context = (context or "").strip().lower()
+
+    # Determine if strict language filtering should be applied
+    is_strict_language = bool(
+        target_lang and target_lang not in ("all", "all supported", "any", "")
+    )
 
     # Load net feedback score modifiers per song
     feedback_scores = get_feedback_scores(session_id=session_id)
@@ -95,6 +117,14 @@ def get_recommendations(
 
     for song_row in all_songs:
         song = dict(song_row)
+
+        song_lang = (song.get("language") or "").strip().lower()
+        normalized_song_lang = LANGUAGE_ALIASES.get(song_lang, song_lang)
+
+        # 0. Strict Language Filter: if language is specified, exclude all non-matching songs
+        if is_strict_language and normalized_song_lang != target_lang:
+            continue
+
         score = 0
 
         # Parse pipe-separated tags into lowercase lists
@@ -104,28 +134,27 @@ def get_recommendations(
         context_tags_raw = song.get("context_tags", "") or ""
         song_contexts = [c.strip().lower() for c in context_tags_raw.split("|") if c.strip()]
 
-        song_lang = (song.get("language") or "").strip().lower()
         song_genre = (song.get("genre") or "").strip().lower()
 
         # 1. Mood scoring
         if effective_mood and effective_mood in song_moods:
             score += MOOD_MATCH_WEIGHT
 
-        # 2. Language scoring
-        if target_lang and song_lang == target_lang:
-            score += LANGUAGE_MATCH_WEIGHT
-
-        # 3. Genre scoring
+        # 2. Genre scoring
         if target_genre and song_genre == target_genre:
             score += GENRE_MATCH_WEIGHT
 
-        # 4. Context scoring
+        # 3. Context scoring
         if target_context and target_context in song_contexts:
             score += CONTEXT_MATCH_WEIGHT
 
-        # 5. User feedback scoring
+        # 4. User feedback scoring
         song_id = song["id"]
         score += feedback_scores.get(song_id, 0)
+
+        # 5. Positive relevance filter when an effective mood is specified
+        if effective_mood and score <= 0:
+            continue
 
         # Prepare formatted song dictionary (mood_tags converted to a list)
         formatted_song = {
@@ -141,7 +170,29 @@ def get_recommendations(
         scored_songs.append(formatted_song)
 
     # Sort descending by score; if tied, sort by id ascending for consistent ordering
-    scored_songs.sort(key=lambda x: (x["score"], -x["id"]), reverse=True)
+    if not is_strict_language:
+        # When no specific language is requested, interleave languages within each score tier
+        # to ensure fair representation across all supported languages (English, Tamil, Hindi, Malayalam).
+        from collections import defaultdict
+        score_tiers = defaultdict(list)
+        for song in scored_songs:
+            score_tiers[song["score"]].append(song)
+
+        interleaved = []
+        for tier_score in sorted(score_tiers.keys(), reverse=True):
+            tier_songs = score_tiers[tier_score]
+            by_lang = defaultdict(list)
+            for s in tier_songs:
+                by_lang[s["language"]].append(s)
+            langs = list(by_lang.keys())
+            max_len = max(len(l) for l in by_lang.values())
+            for i in range(max_len):
+                for lang in langs:
+                    if i < len(by_lang[lang]):
+                        interleaved.append(by_lang[lang][i])
+        scored_songs = interleaved
+    else:
+        scored_songs.sort(key=lambda x: (x["score"], -x["id"]), reverse=True)
 
     # Select top N songs and remove internal 'score' before returning
     top_songs = []

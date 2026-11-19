@@ -150,8 +150,12 @@ export function VibeShiftProvider({ children, initialApiMode = DEFAULT_API_MODE 
       setMoodSource(source);
       setMoodConfidence(confidence);
       setMoodConfirmed(Boolean(options.confirmed));
-      if (options.note) {
-        setCameraEstimate((prev) => ({ ...(prev || {}), note: options.note }));
+      if (options.note || options.status) {
+        setCameraEstimate((prev) => ({
+          ...(prev || {}),
+          note: options.note,
+          status: options.status,
+        }));
       }
     },
     []

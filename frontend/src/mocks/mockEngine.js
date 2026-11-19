@@ -7,6 +7,21 @@
 import { MOCK_SONGS, MOCK_EMOTION_SCENARIOS } from './mockData';
 import { MOOD_IDS } from '../config/constants';
 
+const LANGUAGE_ALIASES = {
+  english: 'english',
+  en: 'english',
+  eng: 'english',
+  malayalam: 'malayalam',
+  mal: 'malayalam',
+  ml: 'malayalam',
+  hindi: 'hindi',
+  hi: 'hindi',
+  hin: 'hindi',
+  tamil: 'tamil',
+  ta: 'tamil',
+  tam: 'tamil',
+};
+
 let mockSessionCounter = 100;
 const mockSessions = new Map();
 const mockJourneyEntries = new Map();
@@ -168,7 +183,8 @@ export async function mockGetRecommendations(payload) {
   )
     .trim()
     .toLowerCase();
-  const preferredLang = (payload?.language || '').trim().toLowerCase();
+  const rawLang = (payload?.language || '').trim().toLowerCase();
+  const preferredLang = LANGUAGE_ALIASES[rawLang] || rawLang;
   const preferredGenre = (payload?.genre || '').trim().toLowerCase();
   const preferredContext = (payload?.context || '').trim().toLowerCase();
 
@@ -181,10 +197,21 @@ export async function mockGetRecommendations(payload) {
     else if (fb.action === 'skip') feedbackMap.set(fb.song_id, prev - 2);
   }
 
-  const ranked = MOCK_SONGS.map((song) => {
+  const isStrictLanguage = Boolean(
+    preferredLang && !['all', 'all supported', 'any', ''].includes(preferredLang)
+  );
+
+  const eligibleSongs = isStrictLanguage
+    ? MOCK_SONGS.filter((s) => {
+        const songLang = s.language.toLowerCase();
+        return (LANGUAGE_ALIASES[songLang] || songLang) === preferredLang;
+      })
+    : MOCK_SONGS;
+
+  const scored = [];
+  for (const song of eligibleSongs) {
     let rank = 0;
     if (song.mood_tags.some((t) => t.toLowerCase() === effectiveMood)) rank += 3;
-    if (preferredLang && song.language.toLowerCase() === preferredLang) rank += 2;
     if (preferredGenre && song.genre.toLowerCase() === preferredGenre) rank += 2;
     if (
       preferredContext &&
@@ -194,7 +221,12 @@ export async function mockGetRecommendations(payload) {
     }
     rank += feedbackMap.get(song.id) || 0;
 
-    return {
+    // Filter out zero/negative relevance songs when an effective mood is specified
+    if (effectiveMood && rank <= 0) {
+      continue;
+    }
+
+    scored.push({
       id: song.id,
       title: song.title,
       artist: song.artist,
@@ -203,13 +235,45 @@ export async function mockGetRecommendations(payload) {
       mood_tags: [...song.mood_tags],
       audio_url: song.audio_url,
       _rank: rank,
-    };
-  });
+    });
+  }
 
-  ranked.sort((a, b) => {
-    if (b._rank !== a._rank) return b._rank - a._rank;
-    return a.id - b.id;
-  });
+  let ranked = [];
+  if (!isStrictLanguage) {
+    // Group by rank descending, then interleave languages within each rank tier
+    const rankTiers = new Map();
+    for (const song of scored) {
+      const list = rankTiers.get(song._rank) || [];
+      list.push(song);
+      rankTiers.set(song._rank, list);
+    }
+
+    const sortedTiers = Array.from(rankTiers.keys()).sort((a, b) => b - a);
+    for (const tierRank of sortedTiers) {
+      const tierSongs = rankTiers.get(tierRank);
+      const byLang = new Map();
+      for (const s of tierSongs) {
+        const list = byLang.get(s.language) || [];
+        list.push(s);
+        byLang.set(s.language, list);
+      }
+      const langs = Array.from(byLang.keys());
+      const maxLen = Math.max(...langs.map((l) => byLang.get(l).length));
+      for (let i = 0; i < maxLen; i++) {
+        for (const lang of langs) {
+          const list = byLang.get(lang);
+          if (i < list.length) {
+            ranked.push(list[i]);
+          }
+        }
+      }
+    }
+  } else {
+    ranked = scored.sort((a, b) => {
+      if (b._rank !== a._rank) return b._rank - a._rank;
+      return a.id - b.id;
+    });
+  }
 
   return ranked.slice(0, 10).map(({ _rank, ...rest }) => rest);
 }

@@ -30,6 +30,7 @@ export default function MoodSelection() {
     moodConfidence,
     moodNote,
     moodConfirmed,
+    cameraEstimate,
     mode,
     targetMood,
     preferences,
@@ -94,6 +95,7 @@ export default function MoodSelection() {
         source: 'camera',
         confidence: emotionRes.confidence,
         note: emotionRes.note,
+        status: emotionRes.status,
         confirmed: false,
       });
     }
@@ -112,12 +114,19 @@ export default function MoodSelection() {
 
   const canLaunchRecommendations =
     Boolean(currentMood) &&
+    Boolean(moodConfirmed) &&
     (mode === 'match' || (mode === 'change' && Boolean(targetMood)));
 
   const handleGenerateRecommendations = async () => {
     setLocalError(null);
     if (!currentMood) {
       setLocalError('Please choose how you are feeling first.');
+      return;
+    }
+    if (!moodConfirmed) {
+      setLocalError(
+        'Please confirm your mood in Step 02 before generating recommendations.'
+      );
       return;
     }
     if (mode === 'change' && !targetMood) {
@@ -261,7 +270,12 @@ export default function MoodSelection() {
                 <div className="impact-confirmation-badges">
                   <span className="impact-step-index-pill">STEP 02 • CONFIRMATION</span>
                   <span className="badge badge-neutral">
-                    Source: {moodSource === 'camera' ? 'Camera Estimate' : 'Manual Selection'}
+                    Source:{' '}
+                    {moodSource === 'camera'
+                      ? (cameraEstimate?.status === 'low_confidence'
+                          ? 'AI Suggestion'
+                          : 'Camera Estimate')
+                      : 'Manual Selection'}
                   </span>
                   {moodSource === 'camera' && moodConfidence > 0 && (
                     <span className="badge badge-neutral">
@@ -271,7 +285,9 @@ export default function MoodSelection() {
                 </div>
 
                 <h2 id="step-2-heading" className="impact-confirmation-title">
-                  You’re feeling {selectedMoodMeta.label.toLowerCase()}?
+                  {moodSource === 'camera' && cameraEstimate?.status === 'low_confidence' && !moodConfirmed
+                    ? `AI suggests ${selectedMoodMeta.label.toLowerCase()} — does this match?`
+                    : `You’re feeling ${selectedMoodMeta.label.toLowerCase()}?`}
                 </h2>
 
                 <p className="impact-confirmation-desc">

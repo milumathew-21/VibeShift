@@ -20,8 +20,9 @@ import {
   fetchSessionJourney,
 } from '../services/sessionService';
 import { submitSongFeedback } from '../services/feedbackService';
-import { resetMockState } from '../mocks/mockEngine';
+import { resetMockState, mockGetRecommendations } from '../mocks/mockEngine';
 import MusicPlayer from '../components/MusicPlayer';
+import PlaylistCard from '../components/PlaylistCard';
 
 function renderWithRouter(initialEntries = ['/'], initialApiMode = 'mock') {
   return render(
@@ -244,6 +245,74 @@ describe('VibeShift Frontend Complete Verification Suite', () => {
       screen.queryByTestId('spotify-embed-iframe')
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('spotify-invalid-fallback')).toBeInTheDocument();
+  });
+
+  it('verifies that MusicPlayer owns the central Spotify player and PlaylistCard delegates selection to activeSong', () => {
+    const validSong = {
+      id: 2,
+      title: 'Bye Bye Bye',
+      artist: '*NSYNC',
+      language: 'English',
+      genre: 'Pop',
+      mood_tags: ['happy', 'energetic'],
+      audio_url: 'https://open.spotify.com/track/62bOmKYxYg7dhrC6gH9vFn',
+    };
+
+    const onSelect = vi.fn();
+    const { rerender } = render(
+      <PlaylistCard
+        song={validSong}
+        index={0}
+        isSelected={false}
+        onSelectSong={onSelect}
+        onFeedback={vi.fn()}
+      />
+    );
+
+    // Verify PlaylistCard does not own any independent iframe
+    expect(screen.queryByTestId('spotify-embed-iframe')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('spotify-embed-card-2')).not.toBeInTheDocument();
+
+    // Clicking card triggers onSelectSong to update activeSong in central player
+    fireEvent.click(screen.getByTestId('playlist-card-2'));
+    expect(onSelect).toHaveBeenCalledWith(validSong);
+
+    // When isSelected is true, card renders selected indicator and Loaded label
+    rerender(
+      <PlaylistCard
+        song={validSong}
+        index={0}
+        isSelected={true}
+        onSelectSong={onSelect}
+        onFeedback={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Now Selected')).toBeInTheDocument();
+    expect(screen.getByText('Loaded')).toBeInTheDocument();
+
+    // MusicPlayer owns the central controller mount and embed iframe
+    const { rerender: rerenderPlayer } = render(
+      <MusicPlayer song={validSong} apiMode="live" />
+    );
+    expect(screen.getByTestId('spotify-controller-mount')).toBeInTheDocument();
+    expect(screen.getByTestId('spotify-embed-iframe')).toBeInTheDocument();
+    expect(screen.getByTestId('spotify-embed-iframe')).toHaveAttribute(
+      'src',
+      'https://open.spotify.com/embed/track/62bOmKYxYg7dhrC6gH9vFn?utm_source=generator'
+    );
+
+    // Switching to a second track updates the central player
+    const secondSong = {
+      id: 6,
+      title: 'Shape of You',
+      artist: 'Ed Sheeran',
+      language: 'English',
+      genre: 'Dance',
+      mood_tags: ['happy'],
+      audio_url: 'https://open.spotify.com/track/7qiZfU4dY1lWllzX7mPBI3',
+    };
+    rerenderPlayer(<MusicPlayer song={secondSong} apiMode="live" />);
+    expect(screen.getByText('Shape of You')).toBeInTheDocument();
   });
 
   it('completes full end-to-end user flow: mood -> session -> recommendations -> feedback -> recheck -> journey', async () => {
@@ -481,6 +550,51 @@ describe('VibeShift Frontend Complete Verification Suite', () => {
       await expect(
         fetchSessionJourney(999, { apiMode: 'live' })
       ).rejects.toThrow('Session with ID 999 not found.');
+    });
+
+    it('enforces strict language filtering in mock mode: Malayalam returns 100% Malayalam, English returns 100% English', async () => {
+      // 1. Malayalam strict filtering
+      const malRecs = await mockGetRecommendations({
+        current_mood: 'happy',
+        mode: 'match',
+        language: 'Malayalam',
+      });
+      expect(malRecs.length).toBeGreaterThan(0);
+      for (const song of malRecs) {
+        expect(song.language.toLowerCase()).toBe('malayalam');
+      }
+
+      // 2. English strict filtering
+      const engRecs = await mockGetRecommendations({
+        current_mood: 'happy',
+        mode: 'match',
+        language: 'English',
+      });
+      expect(engRecs.length).toBeGreaterThan(0);
+      for (const song of engRecs) {
+        expect(song.language.toLowerCase()).toBe('english');
+      }
+
+      // 3. Language alias normalization
+      const mlRecs = await mockGetRecommendations({
+        current_mood: 'happy',
+        mode: 'match',
+        language: 'ml',
+      });
+      expect(mlRecs.length).toBeGreaterThan(0);
+      for (const song of mlRecs) {
+        expect(song.language.toLowerCase()).toBe('malayalam');
+      }
+
+      // 4. Insufficient songs handling: returns only matching tracks without silent mixing
+      const angryMalRecs = await mockGetRecommendations({
+        current_mood: 'angry',
+        mode: 'match',
+        language: 'Malayalam',
+      });
+      expect(angryMalRecs.length).toBe(1);
+      expect(angryMalRecs[0].language.toLowerCase()).toBe('malayalam');
+      expect(angryMalRecs[0].title).toBe('Ore Oru Raja');
     });
   });
 });

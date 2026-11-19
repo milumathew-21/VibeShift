@@ -44,10 +44,32 @@ def process_prediction_result(raw_result: Dict[str, Any]) -> Dict[str, Any]:
 
     # 1. Handle non-success statuses from emotion_model.py
     if status != "success":
-        if status == "no_face_detected":
+        expression_clean = str(expression).strip().lower() if expression else ""
+        mapped_mood = EXPRESSION_TO_MOOD.get(expression_clean) if expression_clean else None
+
+        if status == "low_confidence":
+            if mapped_mood:
+                # Preserve the predicted expression as an AI suggestion when confidence is low
+                note = (
+                    f"Facial expression confidence is low ({int(confidence * 100)}%). "
+                    f"AI suggests '{mapped_mood}'. Please confirm or choose your mood manually."
+                )
+                return {
+                    "emotion": mapped_mood,
+                    "confidence": confidence,
+                    "status": "low_confidence",
+                    "note": note,
+                }
+            elif expression_clean:
+                # Expression detected (e.g. surprise, fear, disgust) but has no automatic music mood mapping
+                note = (
+                    f"Detected facial expression is '{expression_clean}', which has no direct music mood mapping. "
+                    f"{MANUAL_CHOICE_PROMPT}"
+                )
+            else:
+                note = f"Facial expression confidence is low. {MANUAL_CHOICE_PROMPT}"
+        elif status == "no_face_detected":
             note = f"No face was detected in the photo. {MANUAL_CHOICE_PROMPT}"
-        elif status == "low_confidence":
-            note = f"Facial expression confidence is low. {MANUAL_CHOICE_PROMPT}"
         elif status.startswith("model_weights_not_loaded"):
             note = f"AI model weights are currently not loaded. {MANUAL_CHOICE_PROMPT}"
         elif status == "invalid_image":
